@@ -1,6 +1,25 @@
 /**
  * Leaf: a single header ELF loader Always loads sections as RWX. Primarily
- * targets Android and GNU/Linux, supporting AArch32, AArch64, i386 and AMD64.
+ * targets Android, GNU/Linux and Windows, supporting AArch32, AArch64, i386
+ * and AMD64.
+ * 
+ * Please note that this isn't a complete ELF loader, though it can load many
+ * ELFs.
+ * 
+ * ****************************************************************************
+ * 
+ * HOW TO USE
+ * 
+ * On Linux based OSes, to add Leaf to your project, simpily do
+ * 
+ *     #define LEAF_IMPLEMENTATION
+ *     #include "leaf.h"
+ * 
+ * in ONE file.
+ * 
+ * For info on how to use Leaf, see our docs at:
+ * 
+ *     https://knot126.github.io/docs/leaf/html/reference/elf.html
  * 
  * ****************************************************************************
  * 
@@ -46,6 +65,10 @@
 #else
 #include <memoryapi.h>
 #include <sysinfoapi.h>
+
+#ifdef LEAF_INCLUDE_ELF_HEADER
+#include "leaf_elf.h"
+#endif
 #endif
 
 #ifndef LEAF_NO_STDIO
@@ -1070,6 +1093,8 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 	return NULL;
 }
 
+typedef void *(*X86IRelativeFunc)(void) SYSV_ABI;
+
 static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 	for (size_t i = 0; i < reloc_count; i++) {
 		LeafRela *rela = &relocs[i];
@@ -1122,8 +1147,6 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 		}
 	}
 }
-
-typedef void *(*X86IRelativeFunc)(void) SYSV_ABI;
 
 static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 	for (size_t i = 0; i < reloc_count; i++) {

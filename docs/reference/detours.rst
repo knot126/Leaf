@@ -61,8 +61,8 @@ User Segment Allocator
    
    .. member:: void *context
    
-      An opaque context object which is passed to the allocation function
-      whenever required
+      A pointer to arbitrary data which is passed to the allocation function
+      whenever it is called
    
    .. member:: LeafDetourNearBlockFunction func
       
