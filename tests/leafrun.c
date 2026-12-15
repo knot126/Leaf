@@ -31,6 +31,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef _WIN32
+#include "../leaf_elf.h"
+#endif
+
 #define LEAF_IMPLEMENTATION
 #include "../leaf.h"
 
@@ -39,7 +43,7 @@ void print_usage(const char *name) {
 	exit(127);
 }
 
-typedef int (*Main)(int argc, const char *argv[]);
+typedef int (*Main)(int argc, const char *argv[]) SYSV_ABI;
 
 int main(int argc, const char *argv[]) {
 	if (argc < 3) {
@@ -79,6 +83,8 @@ int main(int argc, const char *argv[]) {
 	}
 	
 	int ret = m(argc - 2, argv + 2);
+	
+	fprintf(stderr, "Main function returned %d\n", ret);
 	
 	LeafFree(leaf);
 	

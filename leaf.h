@@ -35,12 +35,18 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <elf.h>
 #include <errno.h>
-#include <dlfcn.h>
 #include <unistd.h>
 #include <stdint.h>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <elf.h>
+#else
+#include <memoryapi.h>
+#include <sysinfoapi.h>
+#endif
 
 #ifndef LEAF_NO_STDIO
 #include <stdio.h>
@@ -155,6 +161,9 @@ typedef struct Leaf {
 	// For position indepentent objects, Leaf loads all segments into one huge
 	// block of memory. TODO: Is this okay behaviour?
 	void *block;
+#ifdef _WIN32
+	void *block_handle;
+#endif
 	size_t block_size;
 	
 	// dlopen() handles for libs required by this ELF
@@ -251,6 +260,19 @@ void LeafFree(Leaf *self);
 	#define LOG(...)
 #endif
 
+// Windows page size
+#ifdef _WIN32
+static inline size_t getpagesize(void) {
+	SYSTEM_INFO info;
+	GetSystemInfo(&info);
+	return info.dwPageSize;
+}
+
+#define MAP_FAILED NULL
+#endif
+
+#define SYSV_ABI __attribute__((sysv_abi))
+
 typedef enum LeafRelocatorFlags {
 	LEAF_RELOC_SYMBOL_ONLY = 1,
 } LeafRelocatorFlags;
@@ -330,7 +352,7 @@ static void LeafStreamFree(LeafStream *self) {
 ////////////////////////////////////////////////////////////////////////////////
 // Stub functions
 /////////////////
-static int Leaf__cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {
+static SYSV_ABI int Leaf__cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {
 	LOG("__cxa_atexit(<%p>, <%p>, <%p>)\n", func, arg, dso_handle);
 	return 0;
 }
@@ -338,6 +360,7 @@ static int Leaf__cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {
 ////////////////////////////////////////////////////////////////////////////////
 // Default dlopen, dlsym and dlclose callbacks
 //////////////////////////////////////////////
+#ifndef _WIN32
 static void *LeafDefaultDlopen(Leaf *self, const char *name) {
 	return dlopen(name, RTLD_NOW | RTLD_GLOBAL);
 }
@@ -349,6 +372,19 @@ static void *LeafDefaultDlsym(Leaf *self, void *handle, const char *symbol) {
 static void LeafDefaultDlclose(Leaf *self, void *handle) {
 	dlclose(handle);
 }
+#else
+static void *LeafDefaultDlopen(Leaf *self, const char *name) {
+	return NULL;
+}
+
+static void *LeafDefaultDlsym(Leaf *self, void *handle, const char *symbol) {
+	return NULL;
+}
+
+static void LeafDefaultDlclose(Leaf *self, void *handle) {
+	return;
+}
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////
 // Leaf itself
@@ -395,7 +431,7 @@ static void LeafDlclose(Leaf *self, void *handle) {
 #define LEAF_MAP_RWX (PROT_READ | PROT_WRITE | PROT_EXEC)
 #define LEAF_MAP_PRIVANON (MAP_PRIVATE | MAP_ANONYMOUS)
 
-static void *LeafMakeMap(size_t size, size_t alignment) {
+static void *LeafMakeMap(size_t size, size_t alignment, void **handle) {
 	/**
 	 * Makes a RWX, ANON memory map starting at an address aligned for the given
 	 * alignment and that is at least size bytes.
@@ -411,7 +447,11 @@ static void *LeafMakeMap(size_t size, size_t alignment) {
 	const size_t req_size = size + alignment;
 	
 	// Map memory
+#ifndef _WIN32
 	void * const addr = mmap(NULL, req_size, LEAF_MAP_RWX, LEAF_MAP_PRIVANON, -1, 0);
+#else
+	void * const addr = VirtualAlloc(NULL, req_size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#endif
 	
 	if (addr == MAP_FAILED) {
 		return MAP_FAILED;
@@ -430,6 +470,7 @@ static void *LeafMakeMap(size_t size, size_t alignment) {
 	const size_t trim_after = LEAF_ALIGN_DOWN(alignment - trim_before, getpagesize());
 	
 	// Unmap parts
+#ifndef _WIN32
 	if (trim_before) {
 		munmap(addr, trim_before);
 	}
@@ -437,6 +478,9 @@ static void *LeafMakeMap(size_t size, size_t alignment) {
 	if (trim_after) {
 		munmap((void *) (end_addr - trim_after), trim_after);
 	}
+#else
+	*handle = addr;
+#endif
 	
 	LOG("Map: Start=0x%zx End=0x%zx Aligned=0x%zx TrimBefore=0x%zx TrimAfter=0x%zx\n", start_addr, end_addr, aligned_addr, trim_before, trim_after);
 	
@@ -451,7 +495,11 @@ static void *LeafMakeFixedMap(size_t addr, size_t size) {
 	 * Make an RWX, ANON memory map at a specific fixed address.
 	 */
 	
+#ifndef _WIN32
 	return mmap((void *) addr, size, LEAF_MAP_RWX, LEAF_MAP_PRIVANON | MAP_FIXED, -1, 0);
+#else
+	return VirtualAlloc((void *) addr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#endif
 }
 
 #define LEAF_IN_RANGE(A, X, B) ((X >= A) && (X < B))
@@ -717,7 +765,11 @@ const char *LeafLoad(Leaf *self, LeafStream *stream) {
 			self->block = LeafMakeFixedMap(self->params.load_address - self->params.pre_extra_size, map_size);
 		}
 		else {
-			self->block = LeafMakeMap(map_size, max_align);
+#ifndef _WIN32
+			self->block = LeafMakeMap(map_size, max_align, NULL);
+#else
+			self->block = LeafMakeMap(map_size, max_align, &self->block_handle);
+#endif
 		}
 	}
 	
@@ -1052,7 +1104,7 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 				// function, which takes no arguments, at the address of the
 				// result of the corresponding R_X86_64_RELATIVE relocation.
 				void *result = LeafGetRealAddr(self, rela->r_addend);
-				result = ((void *(*)(void)) result)();
+				result = ((X86IRelativeFunc) result)();
 				*((void **)where) = result;
 				break;
 			}
@@ -1070,6 +1122,8 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 		}
 	}
 }
+
+typedef void *(*X86IRelativeFunc)(void) SYSV_ABI;
 
 static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 	for (size_t i = 0; i < reloc_count; i++) {
@@ -1211,7 +1265,7 @@ static void LeafPreformRelocations(Leaf *self, uint32_t reloc_type, size_t reloc
 				// function, which takes no arguments, at the address of the
 				// result of the corresponding R_X86_64_RELATIVE relocation.
 				void *result = LeafGetRealAddr(self, ADDEND);
-				result = ((void *(*)(void)) result)();
+				result = ((X86IRelativeFunc) result)();
 				*((void **)where) = result;
 				break;
 			}
@@ -1289,11 +1343,13 @@ void LeafSolveSymbolTable(Leaf *self) {
 	}
 }
 
+typedef void (*InitFunc)(void) SYSV_ABI;
+
 void LeafDoInit(Leaf *self) {
 	LOG("Calling %zu init functions...\n", self->init_count);
 	
 	for (size_t i = 0; i < self->init_count; i++) {
-		void (*func)(void) = ((void(**)(void)) self->init_array)[i];
+		InitFunc func = self->init_array[i];
 		
 		LOG("Func addr: <%p>\n", func);
 		
@@ -1440,6 +1496,8 @@ void *LeafGetSegment(Leaf *self, int64_t index, size_t *segment_size) {
 	return ptr;
 }
 
+typedef void (*FiniFunc)(void) SYSV_ABI;
+
 void LeafFinish(Leaf *self) {
 	/**
 	 * Use LeafFree() unless you are probably just going to rely on exiting the
@@ -1451,7 +1509,7 @@ void LeafFinish(Leaf *self) {
 	
 	// remember: run them backwards
 	for (size_t i = 1; i <= self->fini_count; i++) {
-		void(*func)(void) = self->fini_array[self->fini_count - i];
+		FiniFunc func = self->fini_array[self->fini_count - i];
 		
 		LOG("Func addr: <%p>\n", func);
 		
@@ -1486,7 +1544,11 @@ void LeafFree(Leaf *self) {
 	free(self->phdrs);
 	
 	// Unmap segments and info structures
+#ifndef _WIN32
 	munmap(self->block - self->params.pre_extra_size, self->block_size + self->params.pre_extra_size + self->params.post_extra_size);
+#else
+	VirtualFree(self->block_handle ? self->block_handle : self->block, 0, MEM_RELEASE);
+#endif
 	
 	free(self->segments);
 	
