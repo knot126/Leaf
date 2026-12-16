@@ -172,6 +172,11 @@ typedef struct Leaf {
 	// implementations.
 	void *user_data;
 	
+	// Name of this binary for things like LeafGetAddrInfo() - currently there
+	// is no way to set this from the API; however, it is set automatically by
+	// LeafLoadFromFile().
+	char *label;
+	
 	// Headers
 	LeafEhdr *ehdr;
 	LeafPhdr **phdrs;
@@ -225,6 +230,16 @@ typedef struct Leaf {
 	LeafParams params;
 } Leaf;
 
+/**
+ * Structure used for functions that corellate a given program address to a
+ * symbol name and offset, similar to dladdr.
+ */
+typedef struct LeafAddrInfo {
+	const char *name;
+	size_t offset;
+	LeafSym *symbol;
+} LeafAddrInfo;
+
 typedef struct LeafStream {
 	uint8_t *data;
 	size_t size;
@@ -235,7 +250,6 @@ typedef struct LeafStream {
 #define LEAF_EXTRA_POST (-2)
 
 Leaf *LeafInit(const LeafParams *params);
-bool LeafSetLoaderCallbacks(Leaf *self, LeafDlopenFunction open, LeafDlsymFunction sym, LeafDlcloseFunction close);
 const char *LeafLoad(Leaf *self, LeafStream *stream);
 const char *LeafLoadFromBuffer(Leaf *self, void *contents, size_t length);
 #ifndef LEAF_NO_STDIO
@@ -245,6 +259,7 @@ void LeafDoInit(Leaf *self);
 void *LeafGetEntryPoint(Leaf *self);
 void *LeafSymbolAddr(Leaf *self, const char *symbol_name);
 LeafSym *LeafSymbolInfo(Leaf *self, const char *symbol_name);
+bool LeafGetAddrInfo(Leaf *self, LeafAddrInfo *info, const void *address);
 void *LeafGetRealAddr(Leaf *self, size_t virt_addr);
 void *LeafGetSegment(Leaf *self, int64_t index, size_t *segment_size);
 void LeafFinish(Leaf *self);
@@ -454,7 +469,12 @@ static void LeafDlclose(Leaf *self, void *handle) {
 #define LEAF_MAP_RWX (PROT_READ | PROT_WRITE | PROT_EXEC)
 #define LEAF_MAP_PRIVANON (MAP_PRIVATE | MAP_ANONYMOUS)
 
-static void *LeafMakeMap(size_t size, size_t alignment, void **handle) {
+#ifndef _WIN32
+static void *LeafMakeMap(size_t size, size_t alignment)
+#else
+static void *LeafMakeMap(size_t size, size_t alignment, void **handle)
+#endif
+{
 	/**
 	 * Makes a RWX, ANON memory map starting at an address aligned for the given
 	 * alignment and that is at least size bytes.
@@ -789,7 +809,7 @@ const char *LeafLoad(Leaf *self, LeafStream *stream) {
 		}
 		else {
 #ifndef _WIN32
-			self->block = LeafMakeMap(map_size, max_align, NULL);
+			self->block = LeafMakeMap(map_size, max_align);
 #else
 			self->block = LeafMakeMap(map_size, max_align, &self->block_handle);
 #endif
@@ -1399,6 +1419,26 @@ const char *LeafLoadFromBuffer(Leaf *self, void *contents, size_t length) {
 }
 
 #ifndef LEAF_NO_STDIO
+static char *LeafMakeLabelFromFileName(const char *path) {
+	const char *filename = path + strlen(path);
+	
+	while (filename != path) {
+#ifndef _WIN32
+		if (*(filename-1) == '/')
+#else
+		if (*(filename-1) == '/' || *(filename-1) == '\\')
+#endif
+		{
+			break;
+		}
+		else {
+			filename--;
+		}
+	}
+	
+	return strdup(filename);
+}
+
 const char *LeafLoadFromFile(Leaf *self, const char *path) {
 	FILE *file = fopen(path, "rb");
 	
@@ -1427,6 +1467,12 @@ const char *LeafLoadFromFile(Leaf *self, const char *path) {
 	const char *error = LeafLoadFromBuffer(self, data, length);
 	
 	free(data);
+	
+	if (!error) {
+		// Note that we don't really care if this fails - we use a fallback
+		// string if needed.
+		self->label = LeafMakeLabelFromFileName(path);
+	}
 	
 	return error;
 }
@@ -1481,6 +1527,41 @@ LeafSym *LeafSymbolInfo(Leaf *self, const char *symbol_name) {
 	}
 	
 	return NULL;
+}
+
+bool LeafGetAddrInfo(Leaf *self, LeafAddrInfo *info, const void *address) {
+	/**
+	 * If the given address points to part of the loaded binary, then this
+	 * function gets information about the symbol that correlates with
+	 * that address, or failing that, the offset from the base address.
+	 * This is useful for backtraces.
+	 */
+	
+	const size_t addr = (size_t) address;
+	
+	if ((addr >= (size_t) self->block) && (addr < (size_t)(self->block + self->block_size))) {
+		for (size_t i = 0; i < self->sym_count; i++) {
+			const size_t start = self->symtab[i].st_value;
+			const size_t end = start + self->symtab[i].st_size;
+			
+			if (addr >= start && addr < end) {
+				info->name = self->strtab + self->symtab[i].st_name;
+				info->offset = addr - start;
+				info->symbol = &self->symtab[i];
+				return true;
+			}
+		}
+		
+		info->name = self->label ? self->label : "<binary>";
+		info->offset = addr - ((size_t) self->block);
+		info->symbol = NULL;
+		return true;
+	}
+	
+	info->name = "";
+	info->offset = 0;
+	info->symbol = NULL;
+	return false;
 }
 
 void *LeafGetSegment(Leaf *self, int64_t index, size_t *segment_size) {
@@ -1574,6 +1655,7 @@ void LeafFree(Leaf *self) {
 #endif
 	
 	free(self->segments);
+	free(self->label);
 	
 	// Everything else is just a pointer to something in the loaded program
 	// memory...

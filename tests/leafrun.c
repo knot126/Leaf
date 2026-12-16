@@ -70,6 +70,10 @@ int main(int argc, const char *argv[]) {
 	
 	Main m = LeafSymbolAddr(leaf, argv[1]);
 	
+	// LeafAddrInfo info;
+	// LeafGetAddrInfo(leaf, &info, ((void *)m - 10));
+	// fprintf(stderr, "Addr info for <%p>: %s+0x%zx\n", m, info.name, info.offset);
+	
 	if (!m) {
 		m = LeafGetEntryPoint(leaf);
 		
