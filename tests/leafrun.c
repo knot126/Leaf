@@ -2,8 +2,8 @@
  * A really simple app for testing Leaf.
  * 
  * Build:
- *     clang -g -o leafrun32.bin -m32 leafrun.c
- *     clang -g -o leafrun64.bin leafrun.c
+ *     clang -g -Wall -Wpedantic -o leafrun32.bin -m32 leafrun.c
+ *     clang -g -Wall -Wpedantic -o leafrun64.bin leafrun.c
  * 
  * ****************************************************************************
  * 
@@ -68,14 +68,14 @@ int main(int argc, const char *argv[]) {
 		return 2;
 	}
 	
-	Main m = LeafSymbolAddr(leaf, argv[1]);
+	Main m = (Main) LeafSymbolAddr(leaf, argv[1]);
 	
 	// LeafAddrInfo info;
 	// LeafGetAddrInfo(leaf, &info, ((void *)m - 10));
 	// fprintf(stderr, "Addr info for <%p>: %s+0x%zx\n", m, info.name, info.offset);
 	
 	if (!m) {
-		m = LeafGetEntryPoint(leaf);
+		m = (Main) LeafGetEntryPoint(leaf);
 		
 		if (!m) {
 			fprintf(stderr, "Symbol not found: %s\n", argv[1]);

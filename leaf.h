@@ -127,6 +127,8 @@
 #define LeafSymBind(i) (i >> 4)
 #define LeafSymType(i) (i & 0xf)
 
+typedef uint8_t LeafByte;
+
 struct Leaf;
 
 typedef void *(*LeafDlopenFunction)(struct Leaf *self, const char *name);
@@ -134,7 +136,7 @@ typedef void *(*LeafDlsymFunction)(struct Leaf *self, void *handle, const char *
 typedef void (*LeafDlcloseFunction)(struct Leaf *self, void *handle);
 
 typedef struct LeafLoadedSegment {
-	void *addr;
+	LeafByte *addr;
 	size_t orig_addr;
 	size_t size;
 	size_t orig_flags;
@@ -188,7 +190,7 @@ typedef struct Leaf {
 	
 	// For position indepentent objects, Leaf loads all segments into one huge
 	// block of memory. TODO: Is this okay behaviour?
-	void *block;
+	LeafByte *block;
 #ifdef _WIN32
 	void *block_handle;
 #endif
@@ -200,6 +202,7 @@ typedef struct Leaf {
 	
 	// Pointer to string and symbol table in the loaded binary
 	const char *strtab;
+	size_t strtab_size;
 	LeafSym *symtab;
 	size_t sym_count;
 	
@@ -309,7 +312,11 @@ static inline size_t getpagesize(void) {
 #define MAP_FAILED NULL
 #endif
 
+#if defined(__i386__) || defined(__x86_64__)
 #define SYSV_ABI __attribute__((sysv_abi))
+#else
+#define SYSV_ABI
+#endif
 
 typedef enum LeafRelocatorFlags {
 	LEAF_RELOC_SYMBOL_ONLY = 1,
@@ -371,10 +378,6 @@ static void *LeafStreamRead(LeafStream *self, size_t count) {
 	return data;
 }
 
-static size_t LeafStreamGetpos(LeafStream *self) {
-	return self->pos;
-}
-
 static void *LeafStreamGetptr(LeafStream *self) {
 	return self->data + self->pos;
 }
@@ -391,7 +394,6 @@ static void LeafStreamFree(LeafStream *self) {
 // Stub functions
 /////////////////
 static SYSV_ABI int Leaf__cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {
-	LOG("__cxa_atexit(<%p>, <%p>, <%p>)\n", func, arg, dso_handle);
 	return 0;
 }
 
@@ -461,7 +463,7 @@ static void *LeafDlsym(Leaf *self, void *handle, const char *name) {
 }
 
 static void LeafDlclose(Leaf *self, void *handle) {
-	return self->dl_close(self, handle);
+	self->dl_close(self, handle);
 }
 
 #define LEAF_ALIGN_UP(ADDR, ALIGN) ((ADDR) + ((ALIGN) - ((ADDR) % (ALIGN))))
@@ -755,7 +757,7 @@ const char *LeafLoad(Leaf *self, LeafStream *stream) {
 	size_t max_align = 0;
 	bool pie = false;
 	
-	for (size_t i = 0, j = 0; i < phnum; i++) {
+	for (size_t i = 0; i < phnum; i++) {
 		LeafPhdr *phdr = self->phdrs[i];
 		
 		if (phdr->p_type == PT_LOAD) {
@@ -1024,6 +1026,7 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 	
 	// save stuff we might want later
 	self->strtab = strtab;
+	self->strtab_size = strtab_size;
 	self->symtab = symtab;
 	self->sym_count = sym_count;
 	
@@ -1228,6 +1231,8 @@ static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 	}
 }
 
+#ifdef LEAF_NEW_RELOCS_CODE
+
 #define OFFSET (((LeafRela *)(relocs))->r_offset)
 #define INFO (((LeafRela *)(relocs))->r_info)
 #define ADDEND ((reloc_type == DT_RELA) ? (((LeafRela *)(relocs))->r_addend) : (LeafAddend)(*where))
@@ -1334,6 +1339,8 @@ static void LeafPreformRelocations(Leaf *self, uint32_t reloc_type, size_t reloc
 #undef ADDEND
 #undef NON_SYMBOL
 
+#endif // LEAF_NEW_RELOCS_CODE
+
 void LeafSolveSymbolTable(Leaf *self) {
 	LOG("Have %zd symbols, fixing up symbol table...\n", self->sym_count);
 	
@@ -1392,9 +1399,9 @@ void LeafDoInit(Leaf *self) {
 	LOG("Calling %zu init functions...\n", self->init_count);
 	
 	for (size_t i = 0; i < self->init_count; i++) {
-		InitFunc func = self->init_array[i];
+		InitFunc func = (InitFunc) self->init_array[i];
 		
-		LOG("Func addr: <%p>\n", func);
+		LOG("Func addr: <%p>\n", (void *) func);
 		
 		if (func) {
 			func();
@@ -1613,9 +1620,9 @@ void LeafFinish(Leaf *self) {
 	
 	// remember: run them backwards
 	for (size_t i = 1; i <= self->fini_count; i++) {
-		FiniFunc func = self->fini_array[self->fini_count - i];
+		FiniFunc func = (FiniFunc) self->fini_array[self->fini_count - i];
 		
-		LOG("Func addr: <%p>\n", func);
+		LOG("Func addr: <%p>\n", (void *) func);
 		
 		if (func) {
 			func();
