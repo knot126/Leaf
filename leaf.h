@@ -57,26 +57,27 @@
 #include <errno.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <stdarg.h>
 
 #ifndef _WIN32
-#include <dlfcn.h>
-#include <sys/mman.h>
-#include <elf.h>
+	#include <dlfcn.h>
+	#include <sys/mman.h>
+	#include <elf.h>
 #else
-#include <memoryapi.h>
-#include <sysinfoapi.h>
-
-#ifdef LEAF_INCLUDE_ELF_HEADER
-#include "leaf_elf.h"
-#endif
+	#include <memoryapi.h>
+	#include <sysinfoapi.h>
+	
+	#ifdef LEAF_INCLUDE_ELF_HEADER
+		#include "leaf_elf.h"
+	#endif
 #endif
 
 #ifndef LEAF_NO_STDIO
-#include <stdio.h>
+	#include <stdio.h>
 #endif
 
 #if defined(__arm__) || defined(__i386__)
-#define LEAF_32BIT
+	#define LEAF_32BIT
 #endif
 
 #ifdef LEAF_32BIT
@@ -103,6 +104,10 @@
 	#define LeafAddend Elf64_Sxword
 	#define LeafRelocSym(i) (i >> 32)
 	#define LeafRelocType(i) (i & 0xffffffff)
+#endif
+
+#ifndef LEAF_MAX_ERROR_STRING_SIZE
+	#define LEAF_MAX_ERROR_STRING_SIZE 2048
 #endif
 
 // TODO: Make our own version of elf.h so we don't have to include stuff like
@@ -230,7 +235,12 @@ typedef struct Leaf {
 	LeafDlsymFunction dl_sym;
 	LeafDlcloseFunction dl_close;
 	
+	// Params used when this instance was created
 	LeafParams params;
+	
+	// Current error message. Please note that if the error message isn't
+	// dynamic then Leaf may return a static string instead of using this field.
+	char error_message[LEAF_MAX_ERROR_STRING_SIZE];
 } Leaf;
 
 /**
@@ -288,6 +298,10 @@ void LeafFree(Leaf *self);
  * so for example sections are not relevant to what we do.
  ******************************************************************************/
 
+typedef enum LeafRelocatorFlags {
+	LEAF_RELOC_SYMBOL_ONLY = 1,
+} LeafRelocatorFlags;
+
 // Logging stuff dependent on platform
 #ifndef LEAF_NO_LOGGING
 	#ifdef __ANDROID__
@@ -318,9 +332,18 @@ static inline size_t getpagesize(void) {
 #define SYSV_ABI
 #endif
 
-typedef enum LeafRelocatorFlags {
-	LEAF_RELOC_SYMBOL_ONLY = 1,
-} LeafRelocatorFlags;
+
+const char *LeafSetError(Leaf *self, const char *format, ...) {
+	/**
+	 * Set the dynamic error message associated with this Leaf instance.
+	 */
+	
+	va_list args;
+	va_start(args, format);
+	vsnprintf(self->error_message, LEAF_MAX_ERROR_STRING_SIZE, format, args);
+	va_end(args);
+	return self->error_message;
+}
 
 static LeafStream *LeafStreamInit(uint8_t *buffer, size_t size) {
 	/**
@@ -1054,10 +1077,16 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 	for (size_t i = 0; i < self->dl_handle_count; i++) {
 		LOG("Dep lib soname: %s\n", (char *)self->dl_handles[i]);
 		
+		const char *lib_name = self->dl_handles[i];
 		self->dl_handles[i] = LeafDlopen(self, self->dl_handles[i]);
 		
 		if (!self->dl_handles[i]) {
-			LOG("Loading lib failed! Continuing anyways...\n");
+			if (self->params.flags & LEAF_IGNORE_NEEDED_LIB_ERRORS) {
+				LOG("Loading lib failed! Continuing anyways...\n");
+			}
+			else {
+				return LeafSetError(self, "Failed to load dependency %s", lib_name);
+			}
 		}
 	}
 	
