@@ -1047,7 +1047,7 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 	
 	// Correct needed library string names
 	for (size_t i = 0; i < self->dl_handle_count; i++) {
-		self->dl_handles[i] += (size_t)strtab;
+		((char **) self->dl_handles)[i] += (size_t)strtab;
 	}
 	
 	// Load dependent libraries
