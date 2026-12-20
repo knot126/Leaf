@@ -2,8 +2,13 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+
+volatile char * volatile foo;
 
 int print_with_name(const char *name) {
+	foo = "It's magic!";
+	
 	if (!strcmp(name, "test")) {
 		printf("Just testing? Hello!\n");
 		return 1;
@@ -23,7 +28,9 @@ int main(int argc, const char *argv[]) {
 		printf("Hello, world!\n");
 	}
 	else {
+		foo = malloc(169);
 		print_with_name(argv[1]);
+		printf("%s\n", foo);
 	}
 	
 	return 0;

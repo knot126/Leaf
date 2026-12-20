@@ -43,6 +43,11 @@ void print_usage(const char *name) {
 	exit(127);
 }
 
+void *my_malloc(size_t size) {
+	printf("My secret malloc(%zu) hook!\n", size);
+	return malloc(size);
+}
+
 typedef int (*Main)(int argc, const char *argv[]) SYSV_ABI;
 
 int main(int argc, const char *argv[]) {
@@ -66,6 +71,12 @@ int main(int argc, const char *argv[]) {
 	if (msg) {
 		fprintf(stderr, "Leaf load error: %s\n", msg);
 		return 2;
+	}
+	
+	bool success = LeafHookPLT(leaf, "malloc", (void *) my_malloc);
+	
+	if (!success) {
+		fprintf(stderr, "Failed to PLT hook malloc!\n");
 	}
 	
 	Main m = (Main) LeafSymbolAddr(leaf, argv[1]);

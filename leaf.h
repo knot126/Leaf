@@ -230,7 +230,9 @@ typedef struct Leaf {
 	void **fini_array;
 	size_t fini_count;
 	
-	// Callbacks for external libraries
+	// Callbacks for loading external libraries
+	// On Linux, the defaults use dlopen, dlsym, and dlclose
+	// On Windows, the defaults are a no-op implementation
 	LeafDlopenFunction dl_open;
 	LeafDlsymFunction dl_sym;
 	LeafDlcloseFunction dl_close;
@@ -273,6 +275,7 @@ void *LeafGetEntryPoint(Leaf *self);
 void *LeafSymbolAddr(Leaf *self, const char *symbol_name);
 LeafSym *LeafSymbolInfo(Leaf *self, const char *symbol_name);
 bool LeafGetAddrInfo(Leaf *self, LeafAddrInfo *info, const void *address);
+bool LeafHookPLT(Leaf *self, const char *symbol, void *hook);
 void *LeafGetRealAddr(Leaf *self, size_t virt_addr);
 void *LeafGetSegment(Leaf *self, int64_t index, size_t *segment_size);
 void LeafFinish(Leaf *self);
@@ -692,8 +695,8 @@ static size_t LeafSymbolTableLengthFromGnuHash(LeafGnuHashTable *self_) {
 const uint8_t ELF_SIGNATURE[] = {0x7f, 'E', 'L', 'F'};
 
 static bool LeafIsPositionIndependent(Leaf *self, LeafDyn *dyns);
-static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count);
-static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count);
+static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count, bool plt_hooking);
+static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count, bool plt_hooking);
 static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns);
 static void LeafSolveSymbolTable(Leaf *self);
 
@@ -1126,15 +1129,15 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 	// TODO: There can be both.
 	if (reloc_types == DT_RELA) {
 		LOG("Will preform %zu relocations (DT_RELA)...\n", reloc_count);
-		LeafDoRela(self, relocs, reloc_count);
+		LeafDoRela(self, relocs, reloc_count, false);
 		LOG("Will preform %zu relocations (DT_JMPREL)...\n", plt_reloc_count);
-		LeafDoRela(self, plt_relocs, plt_reloc_count);
+		LeafDoRela(self, plt_relocs, plt_reloc_count, false);
 	}
 	else {
 		LOG("Will preform %zu relocations (DT_REL)...\n", reloc_count);
-		LeafDoRel(self, relocs, reloc_count);
+		LeafDoRel(self, relocs, reloc_count, false);
 		LOG("Will preform %zu relocations (DT_JMPREL)...\n", plt_reloc_count);
-		LeafDoRel(self, plt_relocs, plt_reloc_count);
+		LeafDoRel(self, plt_relocs, plt_reloc_count, false);
 	}
 	
 	// Call init functions
@@ -1147,7 +1150,9 @@ static const char *LeafProcessDynamicSegment(Leaf *self, LeafDyn *dyns) {
 
 typedef void *(*X86IRelativeFunc)(void) SYSV_ABI;
 
-static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
+#define PLT_IGNORE if (plt_hooking) { break; }
+
+static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count, bool plt_hooking) {
 	for (size_t i = 0; i < reloc_count; i++) {
 		LeafRela *rela = &relocs[i];
 		
@@ -1156,13 +1161,13 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 		switch (LeafRelocType(rela->r_info)) {
 			// TODO other arches
 #ifdef __aarch64__
-			case R_AARCH64_RELATIVE: {
+			case R_AARCH64_RELATIVE: { PLT_IGNORE
 				// I think this works (?) since all symbols are zero in my case.
 				void *result = LeafGetRealAddr(self, rela->r_addend);
 				*((void **)where) = result;
 				break;
 			}
-			case R_AARCH64_GLOB_DAT:
+			case R_AARCH64_GLOB_DAT: PLT_IGNORE /* fallthrough */
 			case R_AARCH64_JUMP_SLOT: {
 				LeafSym *sym = &self->symtab[LeafRelocSym(rela->r_info)];
 				*((size_t *)where) = sym->st_value + rela->r_addend;
@@ -1170,12 +1175,12 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 			}
 #endif
 #ifdef __x86_64__
-			case R_X86_64_RELATIVE: {
+			case R_X86_64_RELATIVE: { PLT_IGNORE
 				void *result = LeafGetRealAddr(self, rela->r_addend);
 				*((void **)where) = result;
 				break;
 			}
-			case R_X86_64_IRELATIVE: {
+			case R_X86_64_IRELATIVE: { PLT_IGNORE
 				// R_X86_64_IRELATIVE is similar to R_X86_64_RELATIVE except
 				// that the value [...] is the program address returned by the
 				// function, which takes no arguments, at the address of the
@@ -1185,7 +1190,7 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 				*((void **)where) = result;
 				break;
 			}
-			case R_X86_64_GLOB_DAT:
+			case R_X86_64_GLOB_DAT: PLT_IGNORE /* fallthrough */
 			case R_X86_64_JUMP_SLOT: {
 				LeafSym *sym = &self->symtab[LeafRelocSym(rela->r_info)];
 				*((size_t *)where) = sym->st_value + rela->r_addend;
@@ -1200,7 +1205,7 @@ static void LeafDoRela(Leaf *self, LeafRela *relocs, size_t reloc_count) {
 	}
 }
 
-static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
+static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count, bool plt_hooking) {
 	for (size_t i = 0; i < reloc_count; i++) {
 		LeafRel *rel = &relocs[i];
 		
@@ -1209,12 +1214,12 @@ static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 		switch (LeafRelocType(rel->r_info)) {
 			// TODO other arches
 #ifdef __arm__
-			case R_ARM_RELATIVE: {
+			case R_ARM_RELATIVE: { PLT_IGNORE
 				void *result = LeafGetRealAddr(self, *((size_t *) where));
 				*((void **)where) = result;
 				break;
 			}
-			case R_ARM_GLOB_DAT: {
+			case R_ARM_GLOB_DAT: { PLT_IGNORE
 				// <place> = (S + A) | T
 				LeafSym *sym = &self->symtab[LeafRelocSym(rel->r_info)];
 				*((size_t *)where) += (sym->st_value & 1) ? (sym->st_value ^ 1) : sym->st_value;
@@ -1230,16 +1235,16 @@ static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 			}
 #endif
 #ifdef __i386__
-			case R_386_COPY: {
+			case R_386_COPY: { PLT_IGNORE
 				break;
 			}
-			case R_386_RELATIVE: {
+			case R_386_RELATIVE: { PLT_IGNORE
 				// B + A
 				void *result = LeafGetRealAddr(self, *((size_t *) where));
 				*((void **)where) = result;
 				break;
 			}
-			case R_386_GLOB_DAT: {
+			case R_386_GLOB_DAT: { PLT_IGNORE
 				// S
 				LeafSym *sym = &self->symtab[LeafRelocSym(rel->r_info)];
 				*((size_t *)where) = sym->st_value;
@@ -1260,7 +1265,37 @@ static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count) {
 	}
 }
 
+#undef PLT_IGNORE
+
+bool LeafHookPLT(Leaf *self, const char *symbol, void *hook) {
+	/**
+	 * Really bad PLT hooking support.
+	 */
+	
+	LeafSym *sym = LeafSymbolInfo(self, symbol);
+	
+	if (sym) {
+		sym->st_value = (LeafAddr) hook;
+		
+		if (self->reloc_types == DT_REL) {
+			LeafDoRel(self, self->plt_relocs, self->plt_reloc_count, true);
+		}
+		else if (self->reloc_types == DT_RELA) {
+			LeafDoRela(self, self->plt_relocs, self->plt_reloc_count, true);
+		}
+		
+		return true;
+	}
+	
+	return false;
+}
+
 #ifdef LEAF_NEW_RELOCS_CODE
+
+/**
+ * This code is designed to better support PLT hooking and to be more generic
+ * but it hasn't been tested and debugged yet.
+ */
 
 #define OFFSET (((LeafRela *)(relocs))->r_offset)
 #define INFO (((LeafRela *)(relocs))->r_info)
@@ -1513,17 +1548,6 @@ const char *LeafLoadFromFile(Leaf *self, const char *path) {
 	return error;
 }
 #endif
-
-bool LeafSetLoaderCallbacks(Leaf *self, LeafDlopenFunction open, LeafDlsymFunction sym, LeafDlcloseFunction close) {
-	/**
-	 * Set callbacks to use for the dynamic linker instead of the defaults.
-	 */
-	
-	self->dl_open = open ? open : self->dl_open;
-	self->dl_sym = sym ? sym : self->dl_sym;
-	self->dl_close = close ? close : self->dl_close;
-	return true;
-}
 
 void *LeafGetEntryPoint(Leaf *self) {
 	/**
