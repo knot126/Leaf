@@ -275,7 +275,7 @@ void *LeafGetEntryPoint(Leaf *self);
 void *LeafSymbolAddr(Leaf *self, const char *symbol_name);
 LeafSym *LeafSymbolInfo(Leaf *self, const char *symbol_name);
 bool LeafGetAddrInfo(Leaf *self, LeafAddrInfo *info, const void *address);
-bool LeafHookPLT(Leaf *self, const char *symbol, void *hook);
+void *LeafHookPLT(Leaf *self, const char *symbol, void *hook);
 void *LeafGetRealAddr(Leaf *self, size_t virt_addr);
 void *LeafGetSegment(Leaf *self, int64_t index, size_t *segment_size);
 void LeafFinish(Leaf *self);
@@ -1267,7 +1267,7 @@ static void LeafDoRel(Leaf *self, LeafRel *relocs, size_t reloc_count, bool plt_
 
 #undef PLT_IGNORE
 
-bool LeafHookPLT(Leaf *self, const char *symbol, void *hook) {
+void *LeafHookPLT(Leaf *self, const char *symbol, void *hook) {
 	/**
 	 * Really bad PLT hooking support.
 	 */
@@ -1275,6 +1275,8 @@ bool LeafHookPLT(Leaf *self, const char *symbol, void *hook) {
 	LeafSym *sym = LeafSymbolInfo(self, symbol);
 	
 	if (sym) {
+		void *original = (void *) sym->st_value;
+		
 		sym->st_value = (LeafAddr) hook;
 		
 		if (self->reloc_types == DT_REL) {
@@ -1284,10 +1286,10 @@ bool LeafHookPLT(Leaf *self, const char *symbol, void *hook) {
 			LeafDoRela(self, self->plt_relocs, self->plt_reloc_count, true);
 		}
 		
-		return true;
+		return original;
 	}
 	
-	return false;
+	return NULL;
 }
 
 #ifdef LEAF_NEW_RELOCS_CODE

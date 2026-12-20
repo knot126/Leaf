@@ -73,9 +73,9 @@ int main(int argc, const char *argv[]) {
 		return 2;
 	}
 	
-	bool success = LeafHookPLT(leaf, "malloc", (void *) my_malloc);
+	void *orig_malloc = LeafHookPLT(leaf, "malloc", (void *) my_malloc);
 	
-	if (!success) {
+	if (!orig_malloc) {
 		fprintf(stderr, "Failed to PLT hook malloc!\n");
 	}
 	

@@ -7,7 +7,7 @@
 volatile char * volatile foo;
 
 int print_with_name(const char *name) {
-	foo = "It's magic!";
+	strcpy(foo, "It's magic, joel, it's magic!");
 	
 	if (!strcmp(name, "test")) {
 		printf("Just testing? Hello!\n");
